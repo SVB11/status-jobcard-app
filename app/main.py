@@ -1119,7 +1119,7 @@ async def api_signoff_queue(db: Session = Depends(get_db), current_user: models.
         if j.status in ("Work Completed", "PDI in Progress", "PDI Completed", "Ready for Delivery", "Pending Admin Approval"):
             continue
         tasks = db.query(models.JobTask).filter(models.JobTask.job_card_id == j.id).all()
-        if work_is_done(tasks) and mark_work_complete(db, j):
+        if work_is_done(tasks, j) and mark_work_complete(db, j):
             changed = True
     if changed:
         db.commit()
@@ -1614,7 +1614,7 @@ async def api_update_task(job_id: int, task_id: int, request: Request, db: Sessi
 
     # Work is done when every task except wash / clean is completed. Wash is after sign-off.
     all_tasks = db.query(models.JobTask).filter(models.JobTask.job_card_id == job_id).all()
-    if work_is_done(all_tasks):
+    if work_is_done(all_tasks, job):
         if mark_work_complete(db, job, user_id):
             db.commit()
 
@@ -3691,7 +3691,18 @@ def is_delivery_wash(name: str) -> bool:
 def work_tasks(tasks):
     return [t for t in (tasks or []) if not is_delivery_wash(getattr(t, "task_name", "") or "")]
 
+def job_accepted_by_workshop(job) -> bool:
+    """True after workshop has accepted the job. Submitted / unaccepted jobs stay as they are."""
+    if not job:
+        return False
+    if (job.status or "") in ("Submitted to Workshop", "Pending Admin Approval"):
+        return False
+    return bool(getattr(job, "accepted_at", None))
+
 def mark_work_complete(db, job, user_id=None):
+    # Never complete work on a job that workshop has not accepted yet.
+    if not job_accepted_by_workshop(job):
+        return False
     if job.status in ("Work Completed", "PDI in Progress", "PDI Completed", "Ready for Delivery", "Delivered / Closed", "Pending Admin Approval"):
         return False
     job.status = "Work Completed"
@@ -3706,9 +3717,30 @@ def mark_work_complete(db, job, user_id=None):
             notify_signoff(db, job, f"TANKER EMPTY CHECK: {job_display_id(job)} — confirm compartments and pipelines to APIs are empty before delivery")
     return True
 
-def work_is_done(tasks):
+def work_is_done(tasks, job=None):
     real = work_tasks(tasks)
-    return bool(real) and all((t.status or "") == "Completed" for t in real)
+    if real:
+        return all((t.status or "") == "Completed" for t in real)
+    # No workshop tasks other than wash: treat as done only after workshop has accepted the job.
+    return job_accepted_by_workshop(job)
+
+def catch_up_work_complete():
+    """Startup scan: already-accepted jobs with no remaining workshop work move to Work Completed."""
+    db = SessionLocal()
+    n = 0
+    try:
+        jobs = db.query(models.JobCard).all()
+        for j in jobs:
+            if is_archived(j) or not job_accepted_by_workshop(j):
+                continue
+            tasks = db.query(models.JobTask).filter(models.JobTask.job_card_id == j.id).all()
+            if work_is_done(tasks, j) and mark_work_complete(db, j):
+                n += 1
+        if n:
+            db.commit()
+        print(f"Work-complete catch-up: {n} job(s)")
+    finally:
+        db.close()
 
 def notify_signoff(db, job, message):
     # Admin/accounts already get this message below; skip them here so nobody gets it twice.
@@ -4044,7 +4076,7 @@ async def api_supplier_update(
         job.status = "In Progress"
     if status_val == "Completed":
         all_tasks = db.query(models.JobTask).filter(models.JobTask.job_card_id == job.id).all()
-        if work_is_done(all_tasks):
+        if work_is_done(all_tasks, job):
             mark_work_complete(db, job, current_user.id)
 
     msg = f"SUPPLIER {company} on {job_display_id(job)}: {status_val}"
@@ -5766,3 +5798,6 @@ async def api_yard_stock_picker(q: str = "", unit_id: int = None, db: Session = 
         row.update(yard_job_prefill(u))
         out.append(row)
     return {"units": out}
+
+# After helpers exist: unstick already-accepted jobs with no remaining workshop work.
+catch_up_work_complete()
