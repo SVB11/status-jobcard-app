@@ -239,6 +239,7 @@
 <details id="signoffBox" class="hidden dash-fold fold-green">
     <summary>Sign off / mark ready <span class="fold-count"></span></summary>
     <p class="text-sm text-[#d5dde6] mb-3">Work is done. Sign the PDI and mark ready. Wash bay is only before the client collects. It does not block sign-off.</p>
+    <div id="waitingOnYouBox" class="hidden mb-3"></div>
     <div id="signoffReminders" class="hidden mb-3"></div>
     <div id="signoffList" class="space-y-2 text-sm">Loading...</div>
 </details>
@@ -1230,6 +1231,29 @@
                         (j.open_tasks && j.open_tasks.length ? ' · ' + j.open_tasks.join('; ') : '') + '</div>' + waitingOnHtml(j) + '</a>';
                 }).join('') : '';
             }
+            let mineCount = 0;
+            const mineBox = document.getElementById('waitingOnYouBox');
+            const mres = await fetch('/api/jobs/waiting-on-you', { headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') } });
+            if (mres.ok && mineBox) {
+                const mine = (await mres.json()).items || [];
+                mineCount = mine.length;
+                if (mine.length) {
+                    const e = function(v){ return String(v == null ? '' : v).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
+                    mineBox.classList.remove('hidden');
+                    mineBox.innerHTML = '<div class="text-sm font-semibold mb-2">Waiting on you</div>' +
+                        mine.map(function(it) {
+                            return '<a href="/jobs/' + it.id + '" class="block p-2 mb-2 rounded border border-green-700 bg-[#11151c]">' +
+                                '<div class="font-semibold">' + e(it.job_number) + ', ' + e(it.stock_number) + ', ' + e(it.vehicle_description) + '</div>' +
+                                '<div class="text-xs text-[#9aa6b4]">' + e(it.step) + '</div></a>';
+                        }).join('');
+                } else {
+                    mineBox.classList.add('hidden');
+                    mineBox.innerHTML = '';
+                }
+            } else if (mineBox) {
+                mineBox.classList.add('hidden');
+                mineBox.innerHTML = '';
+            }
             let remindCount = 0;
             if (canRemind && remindBox) {
                 const rres = await fetch('/api/jobs/signoff-reminders', { headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') } });
@@ -1256,7 +1280,7 @@
                 remindBox.classList.add('hidden');
                 remindBox.innerHTML = '';
             }
-            if (!rows.length && !remindCount) { box.classList.add('hidden'); return; }
+            if (!rows.length && !remindCount && !mineCount) { box.classList.add('hidden'); return; }
             box.classList.remove('hidden');
         } catch (e) {}
     }

@@ -852,6 +852,62 @@ def build_signoff_reminders(db):
         })
     return out
 
+def waiting_on_you_role_matches(key, user) -> bool:
+    """Map a role-group waiting_on party to the signed-in user's role. Named people are handled separately."""
+    if not user or not key or not key.startswith("role:"):
+        return False
+    role = (user.role or "")
+    label = key[5:]
+    if label == "workshop":
+        return role == "workshop"
+    if label == "admin":
+        return role == "admin"
+    if label == "accounts":
+        return role == "accounts"
+    if label == "sales":
+        return has_sales_rights(user)
+    if label == "workshop or sales":
+        return role == "workshop" or has_sales_rights(user)
+    return role.casefold() == label
+
+def waiting_on_step_for_user(line, job, user):
+    """Return the exact waiting_on step if that line is for this user, else None. Uses reminder_party_from_waiting_line."""
+    parsed = reminder_party_from_waiting_line(line, job)
+    if not parsed or not user:
+        return None
+    key, name, step = parsed
+    if key.startswith("person:"):
+        if (name or "").strip().casefold() == (user.full_name or "").strip().casefold():
+            return step
+        return None
+    if waiting_on_you_role_matches(key, user):
+        return step
+    return None
+
+def build_waiting_on_you(db, user):
+    """Read-only: jobs and exact steps waiting on the signed-in user only."""
+    if not user or (user.role or "") == "supplier":
+        return []
+    jobs = active_jobs(db).all()
+    task_map = waiting_on_task_rows(db, [j.id for j in jobs])
+    items = []
+    for j in jobs:
+        seen = set()
+        for line in signoff_waiting_on(j, None, task_map.get(j.id, [])):
+            step = waiting_on_step_for_user(line, j, user)
+            if not step or step in seen:
+                continue
+            seen.add(step)
+            items.append({
+                "id": j.id,
+                "job_number": j.job_number,
+                "stock_number": j.stock_number,
+                "vehicle_description": j.vehicle_description,
+                "step": step,
+            })
+    items.sort(key=lambda r: ((r.get("stock_number") or ""), (r.get("job_number") or ""), r["id"], r.get("step") or ""))
+    return items
+
 def archive_blockers(job):
     missing = []
     if is_showroom(job):
@@ -1251,6 +1307,10 @@ async def api_signoff_reminders(db: Session = Depends(get_db), current_user: mod
     if not can_see_waiting_on(current_user):
         raise HTTPException(status_code=403, detail="Admin or accounts only")
     return {"reminders": build_signoff_reminders(db)}
+
+@app.get("/api/jobs/waiting-on-you")
+async def api_waiting_on_you(db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_active_user)):
+    return {"items": build_waiting_on_you(db, current_user)}
 
 @app.get("/api/jobs/{job_id}")
 async def api_get_job(job_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_active_user)):
