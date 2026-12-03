@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 from datetime import datetime, timedelta
 from typing import Optional, List
+from urllib.parse import quote
 import os
 import json
 import re
@@ -773,6 +774,84 @@ def signoff_waiting_on(job, viewer, task_rows=None):
         lines.append(f"{sales} — deliver / close")
     return lines
 
+def reminder_first_name(full_name: str) -> str:
+    parts = (full_name or "").strip().split()
+    return parts[0] if parts else ""
+
+def reminder_party_from_waiting_line(line, job):
+    """Map one signoff_waiting_on line to a person or role-group row. Changes nothing."""
+    if not line or " — " not in line:
+        return None
+    who, step = line.split(" — ", 1)
+    who = who.strip()
+    step = step.strip()
+    if not step:
+        return None
+    if who == "You (sales)" or who.startswith("Sales ("):
+        if who.startswith("Sales (") and who.endswith(")"):
+            name = who[len("Sales ("):-1].strip()
+        else:
+            name = (job.salesman_name or "").strip()
+        if not name or name.casefold() == "salesman":
+            return ("role:sales", "Sales", step)
+        return ("person:" + name.casefold(), name, step)
+    return ("role:" + who.casefold(), who, step)
+
+def reminder_job_line(job_number, stock_number, vehicle_description, steps):
+    bits = [job_number or "", stock_number or "", vehicle_description or ""]
+    bits.extend(steps or [])
+    return ", ".join(b for b in bits if b)
+
+def build_signoff_reminders(db):
+    """Read-only: one WhatsApp reminder row per person or role group with work waiting on them."""
+    jobs = active_jobs(db).all()
+    task_map = waiting_on_task_rows(db, [j.id for j in jobs])
+    groups = {}
+    for j in jobs:
+        for line in signoff_waiting_on(j, None, task_map.get(j.id, [])):
+            parsed = reminder_party_from_waiting_line(line, j)
+            if not parsed:
+                continue
+            key, name, step = parsed
+            g = groups.get(key)
+            if g is None:
+                g = {"key": key, "name": name, "jobs": {}}
+                groups[key] = g
+            item = g["jobs"].get(j.id)
+            if item is None:
+                item = {
+                    "id": j.id,
+                    "job_number": j.job_number,
+                    "stock_number": j.stock_number,
+                    "vehicle_description": j.vehicle_description,
+                    "steps": [],
+                }
+                g["jobs"][j.id] = item
+            if step not in item["steps"]:
+                item["steps"].append(step)
+    out = []
+    app_link = "https://www.stsjobcards.co.za/login"
+    for g in sorted(groups.values(), key=lambda r: ((r["name"] or "").casefold(), r["key"])):
+        job_rows = sorted(
+            g["jobs"].values(),
+            key=lambda r: ((r.get("stock_number") or ""), (r.get("job_number") or ""), r["id"]),
+        )
+        first = reminder_first_name(g["name"])
+        msg_lines = [f"Hi {first}, please sign off these job cards on the STS job cards app:"]
+        for row in job_rows:
+            msg_lines.append(reminder_job_line(row["job_number"], row["stock_number"], row["vehicle_description"], row["steps"]))
+        msg_lines.append(app_link)
+        message = "\n".join(msg_lines)
+        out.append({
+            "name": g["name"],
+            "first_name": first,
+            "job_count": len(job_rows),
+            "jobs": job_rows,
+            "message": message,
+            "whatsapp_url": "https://wa.me/?text=" + quote(message, safe=""),
+        })
+    return out
+
 def archive_blockers(job):
     missing = []
     if is_showroom(job):
@@ -1166,6 +1245,12 @@ async def api_signoff_queue(db: Session = Depends(get_db), current_user: models.
         if can_see_waiting_on(current_user):
             out[-1]["waiting_on"] = signoff_waiting_on(j, current_user)
     return {"jobs": out}
+
+@app.get("/api/jobs/signoff-reminders")
+async def api_signoff_reminders(db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_active_user)):
+    if not can_see_waiting_on(current_user):
+        raise HTTPException(status_code=403, detail="Admin or accounts only")
+    return {"reminders": build_signoff_reminders(db)}
 
 @app.get("/api/jobs/{job_id}")
 async def api_get_job(job_id: int, request: Request, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_active_user)):
