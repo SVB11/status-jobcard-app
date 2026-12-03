@@ -1340,7 +1340,8 @@
     async function markReady(party) {
         if (!confirm('Mark this job as Ready for Delivery (' + party + ')?')) return;
         const payload = { party: party, user_id: userId ? parseInt(userId) : null };
-        if (isAdmin && confirm('Signing the other side? Use admin override.')) {
+        const isJobSalesman = ((currentJob && currentJob.salesman_name) || '').trim().toLowerCase() === (fullName || '').trim().toLowerCase();
+        if (isAdmin && !(party === 'sales' && isJobSalesman) && confirm('Signing the other side? Use admin override.')) {
             const extra = await overrideFields();
             if (!extra) return;
             Object.assign(payload, extra);
