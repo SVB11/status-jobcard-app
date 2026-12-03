@@ -239,6 +239,7 @@
 <details id="signoffBox" class="hidden dash-fold fold-green">
     <summary>Sign off / mark ready <span class="fold-count"></span></summary>
     <p class="text-sm text-[#d5dde6] mb-3">Work is done. Sign the PDI and mark ready. Wash bay is only before the client collects. It does not block sign-off.</p>
+    <div id="signoffReminders" class="hidden mb-3"></div>
     <div id="signoffList" class="space-y-2 text-sm">Loading...</div>
 </details>
 <details id="washDashBox" class="hidden dash-fold fold-cyan">
@@ -1210,21 +1211,53 @@
     async function loadSignoffQueue() {
         const box = document.getElementById('signoffBox');
         if (!box) return;
+        const remindBox = document.getElementById('signoffReminders');
+        const role = (localStorage.getItem('role') || '').toLowerCase();
+        const canRemind = role === 'admin' || role === 'accounts';
         try {
             const res = await fetch('/api/jobs/signoff-queue', { headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') } });
             if (!res.ok) return;
             const data = await res.json();
             const rows = data.jobs || [];
             setFoldCount('signoffBox', rows.length);
-            if (!rows.length) { box.classList.add('hidden'); return; }
+            const list = document.getElementById('signoffList');
+            if (list) {
+                list.innerHTML = rows.length ? rows.map(function(j) {
+                    const href = j.need_pdi ? ('/jobs/' + j.id + '/pdi') : ('/jobs/' + j.id);
+                    return '<a href="' + href + '" class="block p-2 rounded border border-green-700 bg-[#11151c]">' +
+                        '<div class="font-semibold">' + j.stock_number + ' · ' + (j.vehicle_description||'') + '</div>' +
+                        '<div class="text-xs text-[#9aa6b4]">' + (j.status||'') + ' — ' + j.action +
+                        (j.open_tasks && j.open_tasks.length ? ' · ' + j.open_tasks.join('; ') : '') + '</div>' + waitingOnHtml(j) + '</a>';
+                }).join('') : '';
+            }
+            let remindCount = 0;
+            if (canRemind && remindBox) {
+                const rres = await fetch('/api/jobs/signoff-reminders', { headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') } });
+                if (rres.ok) {
+                    const reminders = (await rres.json()).reminders || [];
+                    remindCount = reminders.length;
+                    if (reminders.length) {
+                        const e = function(v){ return String(v == null ? '' : v).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
+                        remindBox.classList.remove('hidden');
+                        remindBox.innerHTML = '<div class="text-sm font-semibold mb-2">Reminders</div>' +
+                            reminders.map(function(r) {
+                                const n = r.job_count === 1 ? '1 job' : (r.job_count + ' jobs');
+                                return '<div class="flex items-center justify-between gap-2 p-2 mb-2 rounded border border-green-700 bg-[#11151c]">' +
+                                    '<div><div class="font-semibold">' + e(r.name) + '</div>' +
+                                    '<div class="text-xs text-[#9aa6b4]">' + n + '</div></div>' +
+                                    '<a href="' + e(r.whatsapp_url) + '" target="_blank" rel="noopener noreferrer" class="px-3 py-2 bg-green-700 text-white text-sm rounded hover:bg-green-800 whitespace-nowrap">Send on WhatsApp</a></div>';
+                            }).join('');
+                    } else {
+                        remindBox.classList.add('hidden');
+                        remindBox.innerHTML = '';
+                    }
+                }
+            } else if (remindBox) {
+                remindBox.classList.add('hidden');
+                remindBox.innerHTML = '';
+            }
+            if (!rows.length && !remindCount) { box.classList.add('hidden'); return; }
             box.classList.remove('hidden');
-            document.getElementById('signoffList').innerHTML = rows.map(function(j) {
-                const href = j.need_pdi ? ('/jobs/' + j.id + '/pdi') : ('/jobs/' + j.id);
-                return '<a href="' + href + '" class="block p-2 rounded border border-green-700 bg-[#11151c]">' +
-                    '<div class="font-semibold">' + j.stock_number + ' · ' + (j.vehicle_description||'') + '</div>' +
-                    '<div class="text-xs text-[#9aa6b4]">' + (j.status||'') + ' — ' + j.action +
-                    (j.open_tasks && j.open_tasks.length ? ' · ' + j.open_tasks.join('; ') : '') + '</div>' + waitingOnHtml(j) + '</a>';
-            }).join('');
         } catch (e) {}
     }
 
