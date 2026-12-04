@@ -75,6 +75,7 @@
     const role = localStorage.getItem('role') || '';
     const userId = localStorage.getItem('user_id');
     const jobId = {{ job_id }};
+    let currentPdiJob = null;
 
     if (!token) window.location.href = '/login';
     document.getElementById('userInfo').textContent = fullName + ' (' + role + ')';
@@ -102,6 +103,7 @@
             if (!res.ok) throw new Error('Failed');
             const data = await res.json();
             const job = data.job;
+            currentPdiJob = job;
             const items = data.items;
             const locked = !!(job.pdi_signed_workshop && job.pdi_signed_sales);
 
@@ -233,7 +235,8 @@
         if (!confirm('Sign this PDI as ' + party + '?')) return;
         const payload = { party: party, user_id: userId ? parseInt(userId) : null };
         const role = (localStorage.getItem('role') || '').toLowerCase();
-        if ((role === 'admin' || role === 'accounts') && confirm('Signing the other side? Use admin override.')) {
+        const isJobSalesman = ((currentPdiJob && currentPdiJob.salesman_name) || '').trim().toLowerCase() === (fullName || '').trim().toLowerCase();
+        if (!(party === 'sales' && isJobSalesman) && (role === 'admin' || role === 'accounts') && confirm('Signing the other side? Use admin override.')) {
             const resU = await fetch('/api/admin/users', { headers: { 'Authorization': 'Bearer ' + token } });
             const users = await resU.json().catch(function(){ return {}; });
             const people = (users.users || []).filter(function(u){ return u.role === 'sales' || u.role === 'workshop'; });
